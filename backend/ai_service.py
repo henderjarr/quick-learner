@@ -8,6 +8,7 @@ load_dotenv()  # reads OPENAI_API_KEY from backend/.env
 # pylint: disable=wrong-import-position
 from langfuse import observe
 from langfuse.langchain import CallbackHandler
+from pydantic import BaseModel, Field
 from langchain.chat_models import init_chat_model
 from answer_check import (
     normalize_answer,
@@ -28,22 +29,27 @@ MAX_TRIES = 3  # how many times to ask the AI again if it breaks a rule
 def chat(
     messages,
     system=None,
-    tool=None,
+    schema=None,
     provider=OPEN_AI,
 ):
-    """Send messages to any provider via LangChain. Returns (text, tool_input)."""
+    """Send messages to any provider via LangChain. Returns (text, data)."""
 
     model = init_chat_model(provider, max_tokens=3000)
-    if tool:
-        model = model.bind_tools([tool])
+
     if system:
         messages = [{"role": "system", "content": system}] + messages
+    if schema:
+        structured = model.with_structured_output(
+            schema, method="json_schema", include_raw=True
+        )
+        result = structured.invoke(messages, config={"callbacks": [CallbackHandler()]})
+        data = result["parsed"].model_dump() if result["parsed"] else None
+        return result["raw"].text, data
 
     response = model.invoke(messages, config={"callbacks": [CallbackHandler()]})
     text = response.text
-    tool_input = response.tool_calls[0]["args"] if response.tool_calls else None
 
-    return text, tool_input
+    return text, None
 
 
 # Check helpers
@@ -84,26 +90,16 @@ def find_exercise_problem(data: dict, target):
 # -----------------------------------------------------------
 
 
-# Tool schemas ----------------------------------------
-exercise_tool = {
-    "name": "save_exercise",
-    "description": "Save one fill-in-the-blank exercise for the learner.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "type": {"type": "string", "description": "Always 'fill_blank'."},
-            "prompt": {
-                "type": "string",
-                "description": "The sentence with exactly one ___ blank.",
-            },
-            "correct_answer": {
-                "type": "string",
-                "description": "The word that goes in the blank.",
-            },
-        },
-        "required": ["type", "prompt", "correct_answer"],
-    },
-}
+# Output schemas ----------------------------------------
+
+
+class ExerciseDraft(BaseModel):
+    """One fill-in-the-blank exercise for the learner."""
+
+    type: str = Field(description="Always 'fill_blank'.")
+    prompt: str = Field(description="The sentence with exactly one ___ blank.")
+    correct_answer: str = Field(description="The word that goes in the blank.")
+
 
 # -----------------------------------------------------------
 
@@ -125,23 +121,21 @@ def generate_exercise_from_words(domain_name, system_prompt, vocabulary_items):
                     - Exactly ONE blank, written as ___, where the target word goes.
                     - The target word must NOT appear anywhere else in the sentence.
                     - Use the target word in exactly this form: "{target.term}".
-                    - Put the English meaning in brackets right after the blank, like: ___ ({target.definition})
-
-                    Use the save_exercise tool to save it."""
+                    - Put the English meaning in brackets right after the blank, like: ___ ({target.definition})"""
 
     messages = [{"role": "user", "content": user_prompt}]
 
     for try_number in range(1, MAX_TRIES + 1):
-        _, tool_input = chat(messages, system=system_prompt, tool=exercise_tool)
+        _, data = chat(messages, system=system_prompt, schema=ExerciseDraft)
 
-        if tool_input is None:
-            print(f"Try {try_number}: Claude didn't use the tool")
+        if data is None:
+            print(f"Try {try_number}: no usable exercise")
             continue
 
-        problem = find_exercise_problem(tool_input, target)
+        problem = find_exercise_problem(data, target)
         if problem is None:
-            return tool_input
-        print(f"Try {try_number}: rejected ({problem}): {tool_input}")
+            return data
+        print(f"Try {try_number}: rejected ({problem}): {data}")
 
     raise ValueError(f"AI could not write a valid exercise after {MAX_TRIES} tries")
 
