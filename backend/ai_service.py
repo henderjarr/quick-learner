@@ -126,6 +126,27 @@ Rules:
     ]
 )
 
+FEEDBACK_TEMPLATE = ChatPromptTemplate(
+    [
+        ("system", "{system_prompt}"),
+        (
+            "human",
+            """A learner answered this exercise.
+
+Exercise: {exercise_prompt}
+Expected answer: {correct_answer}
+Learner's answer: {user_answer}
+
+{verdict}
+
+Write feedback in 1-3 short sentences, in English, addressed to the learner.
+If the answer is wrong, explain the mistake without being discouraging.
+If it's right, confirm it and add one short useful tip.
+Reply with only the feedback text, nothing else.""",
+        ),
+    ]
+)
+
 # -----------------------------------------------------------
 
 
@@ -175,21 +196,17 @@ def evaluate_answer(
     if missing:
         verdict += f" The only mistake is a missing accent. The correct letter is: {', '.join(missing)}. Write the letter with its accent in your feedback, and show the full correct word: {correct_answer}."
 
-    user_prompt = f"""A learner answered this exercise.
+    messages = FEEDBACK_TEMPLATE.invoke(
+        {
+            "system_prompt": system_prompt,
+            "exercise_prompt": exercise_prompt,
+            "correct_answer": correct_answer,
+            "user_answer": user_answer,
+            "verdict": verdict,
+        }
+    ).to_messages()
 
-                    Exercise: {exercise_prompt}
-                    Expected answer: {correct_answer}
-                    Learner's answer: {user_answer}
-
-                    {verdict}
-
-                    Write feedback in 1-3 short sentences, in English, addressed to the learner.
-                    If the answer is wrong, explain the mistake without being discouraging.
-                    If it's right, confirm it and add one short useful tip.
-                    Reply with only the feedback text, nothing else."""
-
-    messages = [{"role": "user", "content": user_prompt}]
-    text, _ = chat(messages, system=system_prompt)
+    text, _ = chat(messages)
     return text
 
 
