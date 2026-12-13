@@ -10,6 +10,7 @@ from langfuse import observe
 from langfuse.langchain import CallbackHandler
 from pydantic import BaseModel, Field
 from langchain.chat_models import init_chat_model
+from langchain_core.prompts import ChatPromptTemplate
 from answer_check import (
     normalize_answer,
     remove_brackets,
@@ -17,7 +18,7 @@ from answer_check import (
     find_missing_accents,
 )
 
-OPEN_AI = "openai:gpt-5-mini"
+OPEN_AI = "openai:gpt-4o-mini"
 ANTHROPIC = "anthropic:claude-sonnet-5-5"
 
 MAX_TRIES = 3  # how many times to ask the AI again if it breaks a rule
@@ -87,7 +88,7 @@ def find_exercise_problem(data: dict, target):
     return None
 
 
-# -----------------------------------------------------------
+# -------------------------------------------------------
 
 
 # Output schemas ----------------------------------------
@@ -103,6 +104,30 @@ class ExerciseDraft(BaseModel):
 
 # -----------------------------------------------------------
 
+# Prompt templates ----------------------------------------
+
+EXERCISE_TEMPLATE = ChatPromptTemplate(
+    [
+        ("system", "{system_prompt}"),
+        (
+            "human",
+            """Write ONE fill-in-the-blank exercise in {domain_name} for a learner at CEFR level {level}.
+
+Target word (this is the answer): {target_term} (meaning: {target_definition})
+Optional extra words you may use: {other_words}
+
+Rules:
+- ONE short, natural sentence suitable for level {level}.
+- Exactly ONE blank, written as ___, where the target word goes.
+- The target word must NOT appear anywhere else in the sentence.
+- Use the target word in exactly this form: "{target_term}".
+- Put the English meaning in brackets right after the blank, like: ___ ({target_definition})""",
+        ),
+    ]
+)
+
+# -----------------------------------------------------------
+
 
 # AI functions ----------------------------------------------
 @observe
@@ -111,22 +136,19 @@ def generate_exercise_from_words(domain_name, system_prompt, vocabulary_items):
     other_words = ", ".join(item.term for item in vocabulary_items[1:]) or "none"
     level = target.cefr_level or "A1"
 
-    user_prompt = f"""Write ONE fill-in-the-blank exercise in {domain_name} for a learner at CEFR level {level}.
-
-                    Target word (this is the answer): {target.term} (meaning: {target.definition})
-                    Optional extra words you may use: {other_words}
-
-                    Rules:
-                    - ONE short, natural sentence suitable for level {level}.
-                    - Exactly ONE blank, written as ___, where the target word goes.
-                    - The target word must NOT appear anywhere else in the sentence.
-                    - Use the target word in exactly this form: "{target.term}".
-                    - Put the English meaning in brackets right after the blank, like: ___ ({target.definition})"""
-
-    messages = [{"role": "user", "content": user_prompt}]
+    messages = EXERCISE_TEMPLATE.invoke(
+        {
+            "system_prompt": system_prompt,
+            "domain_name": domain_name,
+            "level": level,
+            "target_term": target.term,
+            "target_definition": target.definition,
+            "other_words": other_words,
+        }
+    ).to_messages()
 
     for try_number in range(1, MAX_TRIES + 1):
-        _, data = chat(messages, system=system_prompt, schema=ExerciseDraft)
+        _, data = chat(messages, schema=ExerciseDraft)
 
         if data is None:
             print(f"Try {try_number}: no usable exercise")
