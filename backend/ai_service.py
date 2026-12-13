@@ -52,7 +52,7 @@ def chat(
     schema=None,
     provider=OPEN_AI,
 ):
-    """Send messages to any provider via LangChain. Returns (text, data)."""
+    """Send messages to any provider via LangChain. Returns (text, data, answered_by)."""
 
     other = ANTHROPIC if provider == OPEN_AI else OPEN_AI
     usable = [p for p in (provider, other) if has_key(p)]
@@ -73,9 +73,13 @@ def chat(
 
     if schema:
         data = result["parsed"].model_dump() if result["parsed"] else None
-        return result["raw"].text, data
+        reply = result["raw"]
+    else:
+        data = None
+        reply = result
 
-    return result.text, None
+    answered_by = reply.response_metadata.get("model_provider")
+    return reply.text, data, answered_by
 
 
 # Check helpers
@@ -194,7 +198,7 @@ def generate_exercise_from_words(domain_name, system_prompt, vocabulary_items):
     ).to_messages()
 
     for try_number in range(1, MAX_TRIES + 1):
-        _, data = chat(messages, schema=ExerciseDraft)
+        _, data, _ = chat(messages, schema=ExerciseDraft)
 
         if data is None:
             print(f"Try {try_number}: no usable exercise")
@@ -231,7 +235,7 @@ def evaluate_answer(
         }
     ).to_messages()
 
-    text, _ = chat(messages)
+    text, _, _ = chat(messages)
     return text
 
 
