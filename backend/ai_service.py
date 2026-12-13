@@ -1,6 +1,7 @@
 # backend/ai_service.py
 # Everything that talks to OpenAI lives here.
 # Each function follows the same 5 steps: input -> config -> messages -> API call -> parse.
+import os
 from dotenv import load_dotenv
 
 load_dotenv()  # reads OPENAI_API_KEY from backend/.env
@@ -23,6 +24,24 @@ ANTHROPIC = "anthropic:claude-sonnet-5-5"
 
 MAX_TRIES = 3  # how many times to ask the AI again if it breaks a rule
 
+KEY_NAMES = {OPEN_AI: "OPENAI_API_KEY", ANTHROPIC: "ANTHROPIC_API_KEY"}
+
+
+def has_key(provider):
+    """True if an API key for this provider is set. (Later, for BYOK: read the saved settings here.)"""
+    return bool(os.getenv(KEY_NAMES[provider]))
+
+
+def make_model(provider, schema=None):
+    """One LangChain model, shaped by the schema if there is one."""
+    model = init_chat_model(provider, max_tokens=3000)
+    if schema:
+        model = model.with_structured_output(
+            schema, method="json_schema", include_raw=True
+        )
+    return model
+
+
 # Helper functions --------------------------------------
 
 
@@ -35,22 +54,28 @@ def chat(
 ):
     """Send messages to any provider via LangChain. Returns (text, data)."""
 
-    model = init_chat_model(provider, max_tokens=3000)
+    other = ANTHROPIC if provider == OPEN_AI else OPEN_AI
+    usable = [p for p in (provider, other) if has_key(p)]
+    if not usable:
+        raise ValueError(
+            "No AI key set. Add OPENAI_API_KEY or ANTHROPIC_API_KEY to backend/.env"
+        )
+
+    model = make_model(usable[0], schema)
+
+    if len(usable) > 1:
+        model = model.with_fallbacks([make_model(usable[1], schema)])
 
     if system:
         messages = [{"role": "system", "content": system}] + messages
+
+    result = model.invoke(messages, config={"callbacks": [CallbackHandler()]})
+
     if schema:
-        structured = model.with_structured_output(
-            schema, method="json_schema", include_raw=True
-        )
-        result = structured.invoke(messages, config={"callbacks": [CallbackHandler()]})
         data = result["parsed"].model_dump() if result["parsed"] else None
         return result["raw"].text, data
 
-    response = model.invoke(messages, config={"callbacks": [CallbackHandler()]})
-    text = response.text
-
-    return text, None
+    return result.text, None
 
 
 # Check helpers
